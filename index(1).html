@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiConnect BD</title>
+<script src="https://sdk.minepi.com/pi-sdk.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>PiConnect BD</h1>
+  <p class="sub">Buy, sell and exchange services with Pi</p>
+  <div id="status"></div>
+
+  <section id="loginBox">
+    <p>Log in with Pi to post and contact other users.</p>
+    <button id="loginBtn" type="button">Log in with Pi</button>
+    <p class="note">We never ask for your Pi passphrase or private key. Never share them with anyone.</p>
+  </section>
+
+  <section id="appBox">
+    <div class="bar">
+      <span>Welcome, <strong id="uname"></strong></span>
+      <button class="ghost" type="button" id="newBtn">+ New post</button>
+    </div>
+
+    <form id="postForm">
+      <label>Type
+        <select id="type">
+          <option value="বিক্রি">Sell (product)</option>
+          <option value="কেনা">Want to buy</option>
+          <option value="সেবা">Service</option>
+        </select>
+      </label>
+      <label>Title
+        <input id="title" maxlength="80" required placeholder="e.g. Used mobile phone / Mobile top-up service">
+      </label>
+      <label>Description
+        <textarea id="desc" maxlength="500" placeholder="Write a short description..."></textarea>
+      </label>
+      <label>Price (Pi)
+        <input id="price" type="number" min="0" step="0.01" value="0.5" required>
+      </label>
+      <label>District
+        <select id="area" required></select>
+      </label>
+      <label>WhatsApp number (optional, visible to everyone)
+        <input id="contact" type="tel" inputmode="numeric" maxlength="11" placeholder="01XXXXXXXXX">
+      </label>
+      <button type="submit" id="submitBtn">Post</button>
+    </form>
+
+    <div class="tabs">
+      <button type="button" class="ghost" data-f="all">All</button>
+      <button type="button" class="ghost" data-f="বিক্রি">Sell</button>
+      <button type="button" class="ghost" data-f="কেনা">Buy</button>
+      <button type="button" class="ghost" data-f="সেবা">Service</button>
+    </div>
+
+    <div id="filters">
+      <input id="q" type="search" placeholder="Search (e.g. mobile)">
+      <select id="areaSel"><option value="">All districts</option></select>
+    </div>
+
+    <div id="list"></div>
+  </section>
+
+  <p class="foot"><a href="privacy.html">Privacy Policy</a></p>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var SUPABASE_URL = "https://llcxjoaplqnfmhwbcclb.supabase.co";
+  var SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxsY3hqb2FwbHFuZm1od2JjY2xiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQxMjkwOTEsImV4cCI6MjEwOTcwNTA5MX0.ZCmPN0mIuozeYmY7coba1zsV50Jv7WOL94-PivM7Yho";
+
+  var BANNED = /kyc/i;
+
+  // Post type values are stored in the database; labels shown to users are English.
+  var TYPE_EN = { "বিক্রি": "Sell", "কেনা": "Buy", "সেবা": "Service" };
+
+  // ---------- 64 districts (by division, English names) ----------
+  var DISTRICTS = {
+    "Dhaka Division": ["Dhaka","Faridpur","Gazipur","Gopalganj","Kishoreganj","Madaripur","Manikganj","Munshiganj","Narayanganj","Narsingdi","Rajbari","Shariatpur","Tangail"],
+    "Chattogram Division": ["Bandarban","Brahmanbaria","Chandpur","Chattogram","Cumilla","Cox's Bazar","Feni","Khagrachhari","Lakshmipur","Noakhali","Rangamati"],
+    "Rajshahi Division": ["Bogura","Joypurhat","Naogaon","Natore","Chapainawabganj","Pabna","Rajshahi","Sirajganj"],
+    "Khulna Division": ["Bagerhat","Chuadanga","Jashore","Jhenaidah","Khulna","Kushtia","Magura","Meherpur","Narail","Satkhira"],
+    "Barishal Division": ["Barguna","Barishal","Bhola","Jhalokati","Patuakhali","Pirojpur"],
+    "Sylhet Division": ["Habiganj","Moulvibazar","Sunamganj","Sylhet"],
+    "Rangpur Division": ["Dinajpur","Gaibandha","Kurigram","Lalmonirhat","Nilphamari","Panchagarh","Rangpur","Thakurgaon"],
+    "Mymensingh Division": ["Jamalpur","Mymensingh","Netrokona","Sherpur"]
+  };
+
+  var RULES = {
+    "*": "box-sizing:border-box",
+    "body": "margin:0;font-family:system-ui,'Noto Sans Bengali',sans-serif;background:#14121c;color:#f1eefb;line-height:1.5",
+    ".wrap": "max-width:560px;margin:0 auto;padding:16px",
+    "h1": "margin:0;font-size:24px;color:#f5a524",
+    ".sub": "color:#a49fba;margin:4px 0 16px",
+    ".note": "font-size:13px;color:#a49fba;margin-top:12px",
+    ".foot": "margin-top:24px;text-align:center;font-size:13px",
+    ".foot a": "color:#f5a524",
+    "button": "font:inherit;cursor:pointer;border:0;border-radius:10px;padding:10px 16px;background:#f5a524;color:#1a1200;font-weight:600",
+    "button.ghost": "background:transparent;color:#f1eefb;border:1px solid #342f47",
+    "button.del": "background:transparent;color:#f87171;border:1px solid #5a2b32;padding:8px 14px;font-size:14px",
+    ".bar": "display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px",
+    ".msg": "padding:10px 12px;border-radius:10px;margin:8px 0;font-size:14px",
+    ".msg.err": "background:#3a1d22;color:#f87171",
+    ".msg.ok": "background:#16301f;color:#4ade80",
+    "form": "display:grid;gap:10px;background:#1f1c2b;border:1px solid #342f47;border-radius:14px;padding:14px;margin-bottom:16px",
+    "label": "display:grid;gap:4px;font-size:13px;color:#a49fba",
+    "input,select,textarea": "font:inherit;width:100%;padding:10px;border-radius:8px;border:1px solid #342f47;background:#12101a;color:#f1eefb",
+    "textarea": "min-height:80px;resize:vertical",
+    ".tabs": "display:flex;gap:8px;margin-bottom:12px",
+    ".tabs button": "flex:1",
+    "#filters": "display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-bottom:12px",
+    ".post": "background:#1f1c2b;border:1px solid #342f47;border-radius:14px;padding:14px;margin-bottom:10px",
+    ".post h3": "margin:0 0 4px;font-size:17px",
+    ".tag": "display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:#2c2740;color:#f5a524;margin-bottom:6px",
+    ".meta": "font-size:13px;color:#a49fba;margin-top:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px",
+    ".price": "color:#f5a524;font-weight:700",
+    ".wa": "display:inline-block;margin:10px 8px 0 0;padding:9px 14px;border-radius:10px;background:#25d366;color:#06240f;font-weight:700;text-decoration:none;font-size:14px",
+    ".empty": "text-align:center;color:#a49fba;padding:28px 0"
+  };
+
+  function applyStyles(root) {
+    Object.keys(RULES).forEach(function (sel) {
+      var decls = RULES[sel].split(";");
+      var nodes = [];
+      try { nodes = root.querySelectorAll(sel); } catch (e) {}
+      nodes.forEach(function (el) {
+        decls.forEach(function (d) {
+          var i = d.indexOf(":");
+          if (i > 0) el.style.setProperty(d.slice(0, i).trim(), d.slice(i + 1).trim());
+        });
+      });
+    });
+  }
+  function setShow(el, on, disp) { el.style.display = on ? (disp || "block") : "none"; }
+
+  var $ = function (id) { return document.getElementById(id); };
+  var user = null, token = null, filter = "all", qText = "";
+
+  // Adds all 64 districts, grouped by division, into a <select>
+  function fillDistricts(sel) {
+    Object.keys(DISTRICTS).forEach(function (div) {
+      var g = document.createElement("optgroup");
+      g.label = div;
+      DISTRICTS[div].forEach(function (d) {
+        var o = document.createElement("option");
+        o.value = d; o.textContent = d;
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    });
+  }
+
+  // Post form dropdown: all 64 districts
+  (function buildPostDistrictSelect() {
+    var sel = $("area");
+    var first = document.createElement("option");
+    first.value = ""; first.textContent = "Select district";
+    sel.appendChild(first);
+    fillDistricts(sel);
+  })();
+
+  // Filter dropdown: "All districts" + all 64 districts
+  fillDistricts($("areaSel"));
+
+  document.documentElement.style.background = "#14121c";
+  applyStyles(document);
+  setShow($("appBox"), false);
+  setShow($("postForm"), false);
+
+  function show(text, kind) {
+    var s = $("status");
+    s.innerHTML = "";
+    if (!text) return;
+    var d = document.createElement("div");
+    d.className = "msg " + (kind || "");
+    d.textContent = text;
+    s.appendChild(d);
+    applyStyles(s);
+  }
+
+  // ---------- Supabase ----------
+  function sb(path, opts) {
+    opts = opts || {};
+    var h = { "apikey": SUPABASE_KEY, "Content-Type": "application/json" };
+    if (SUPABASE_KEY.indexOf("eyJ") === 0) {
+      h["Authorization"] = "Bearer " + SUPABASE_KEY;
+    }
+    opts.headers = Object.assign(h, opts.headers || {});
+    return fetch(SUPABASE_URL + "/rest/v1/" + path, opts).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error("Server error " + r.status + ": " + t); });
+      return r.status === 204 ? null : r.json().catch(function () { return null; });
+    });
+  }
+
+  // ---------- Pi SDK ----------
+  var sdkReady = false;
+  try {
+    if (typeof Pi === "undefined") throw new Error("Pi SDK did not load");
+    Pi.init({ version: "2.0" });
+    sdkReady = true;
+  } catch (e) {
+    show("Open this app in Pi Browser. Login will not work in a regular browser.", "err");
+  }
+
+  function onIncompletePaymentFound(payment) {}
+
+  async function login() {
+    if (!sdkReady) { show("Pi SDK not found. Open this app in Pi Browser.", "err"); return; }
+    var btn = $("loginBtn");
+    btn.disabled = true;
+    show("Logging in...");
+    try {
+      var auth = await Pi.authenticate(["username"], onIncompletePaymentFound);
+      user = auth.user;
+      token = auth.accessToken;
+      $("uname").textContent = "@" + user.username;
+      setShow($("loginBox"), false);
+      setShow($("appBox"), true);
+      show("");
+      loadPosts();
+    } catch (err) {
+      console.error(err);
+      show("Login failed: " + (err && err.message ? err.message : err), "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $("loginBtn").addEventListener("click", login);
+  window.login = login;
+
+  // ---------- Posts ----------
+  var cache = [];
+
+  function loadPosts() {
+    $("list").innerHTML = "";
+    var l = document.createElement("div");
+    l.className = "empty"; l.textContent = "Loading...";
+    $("list").appendChild(l); applyStyles($("list"));
+    var q = "posts?select=*&order=created_at.desc&limit=100";
+    if (filter !== "all") q += "&type=eq." + encodeURIComponent(filter);
+    sb(q).then(function (rows) {
+      cache = rows || [];
+      render();
+    }).catch(function (e) {
+      show("Could not load posts. " + e.message, "err");
+      $("list").innerHTML = "";
+    });
+  }
+
+  // ---------- Search and district filter ----------
+  $("q").addEventListener("input", function () {
+    qText = this.value.trim().toLowerCase();
+    render();
+  });
+  $("areaSel").addEventListener("change", render);
+
+  $("newBtn").addEventListener("click", function () {
+    var f = $("postForm");
+    setShow(f, f.style.display === "none", "grid");
+  });
+
+  // ---------- New post (with token check) ----------
+  $("postForm").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+
+    var title = $("title").value.trim();
+    var descr = $("desc").value.trim();
+    var contact = $("contact").value.trim();
+    var area = $("area").value.trim();
+
+    if (!area) {
+      show("Please select a district.", "err");
+      return;
+    }
+    if (BANNED.test(title) || BANNED.test(descr)) {
+      show("Posts for this type of product or service are not allowed in this app.", "err");
+      return;
+    }
+    if (contact && !/^01[0-9]{9}$/.test(contact)) {
+      show("WhatsApp number must be 11 digits, like 01XXXXXXXXX.", "err");
+      return;
+    }
+
+    var form = ev.target;
+    var sbtn = $("submitBtn");
+    sbtn.disabled = true;
+
+    sb("rpc/add_post", {
+      method: "POST",
+      body: JSON.stringify({
+        p_token: token,
+        p_type: $("type").value,
+        p_title: title,
+        p_descr: descr,
+        p_price: parseFloat($("price").value) || 0,
+        p_area: area,
+        p_contact: contact || null
+      })
+    }).then(function (res) {
+      if (res === "ok") {
+        form.reset();
+        $("price").value = "0.5";
+        setShow($("postForm"), false);
+        show("Post published.", "ok");
+        setTimeout(function () { show(""); }, 2000);
+        loadPosts();
+      } else if (res === "invalid_token") {
+        show("Login expired. Reopen the app and log in again.", "err");
+      } else {
+        show("Post was not accepted. Please check your details, or you may have reached the limit of 10 posts in 24 hours.", "err");
+      }
+    }).catch(function (e) {
+      show("Could not post. " + e.message, "err");
+    }).then(function () { sbtn.disabled = false; });
+  });
+
+  document.querySelectorAll(".tabs button").forEach(function (b) {
+    b.addEventListener("click", function () { filter = b.getAttribute("data-f"); loadPosts(); });
+  });
+
+  // ---------- Delete own post ----------
+  function deletePost(id, btn) {
+    btn.disabled = true;
+    btn.textContent = "Deleting...";
+    sb("rpc/delete_my_post", {
+      method: "POST",
+      body: JSON.stringify({ p_id: id, p_token: token })
+    }).then(function (res) {
+      if (res === "ok") {
+        show("Post deleted.", "ok");
+        setTimeout(function () { show(""); }, 2000);
+        loadPosts();
+      } else if (res === "invalid_token") {
+        show("Login expired. Reopen the app and log in again.", "err");
+        btn.disabled = false; btn.textContent = "Delete";
+      } else {
+        show("Could not delete this post (it is not yours or was already deleted).", "err");
+        btn.disabled = false; btn.textContent = "Delete";
+      }
+    }).catch(function (e) {
+      show("Could not delete. " + e.message, "err");
+      btn.disabled = false; btn.textContent = "Delete";
+    });
+  }
+
+  function render() {
+    var list = $("list");
+    list.innerHTML = "";
+    if (!cache.length) {
+      var e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = "No posts yet. Be the first to post.";
+      list.appendChild(e);
+      applyStyles(list);
+      return;
+    }
+
+    var area = $("areaSel").value;
+    var rows = cache.filter(function (p) {
+      if (area && (p.area || "").trim() !== area) return false;
+      if (qText) {
+        var hay = ((p.title || "") + " " + (p.descr || "") + " " + (p.area || "") + " " + (p.owner || "")).toLowerCase();
+        if (hay.indexOf(qText) === -1) return false;
+      }
+      return true;
+    });
+
+    if (!rows.length) {
+      var n = document.createElement("div");
+      n.className = "empty";
+      n.textContent = "No posts found. Try a different word or district.";
+      list.appendChild(n);
+      applyStyles(list);
+      return;
+    }
+
+    rows.forEach(function (p) {
+      var c = document.createElement("div"); c.className = "post";
+      var tag = document.createElement("span"); tag.className = "tag"; tag.textContent = TYPE_EN[p.type] || p.type;
+      var h = document.createElement("h3"); h.textContent = p.title;
+      var d = document.createElement("div"); d.textContent = p.descr || "";
+      var m = document.createElement("div"); m.className = "meta";
+      var l = document.createElement("span"); l.textContent = p.area + " · @" + p.owner;
+      var pr = document.createElement("span"); pr.className = "price"; pr.textContent = p.price + " Pi";
+      m.appendChild(l); m.appendChild(pr);
+      c.appendChild(tag); c.appendChild(h); c.appendChild(d); c.appendChild(m);
+
+      if (p.contact && /^01[0-9]{9}$/.test(p.contact)) {
+        var a = document.createElement("a");
+        a.className = "wa";
+        a.href = "https://wa.me/880" + p.contact.slice(1);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = "Contact on WhatsApp";
+        c.appendChild(a);
+      }
+
+      if (user && p.owner === user.username) {
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "del";
+        del.textContent = "Delete";
+        del.style.marginTop = "10px";
+        var armed = false;
+        del.addEventListener("click", function () {
+          if (!armed) {
+            armed = true;
+            del.textContent = "Sure? Tap again";
+            setTimeout(function () {
+              if (!del.disabled) { armed = false; del.textContent = "Delete"; }
+            }, 4000);
+            return;
+          }
+          deletePost(p.id, del);
+        });
+        c.appendChild(del);
+      }
+      list.appendChild(c);
+    });
+    applyStyles(list);
+  }
+})();
+</script>
+</body>
+</html>
