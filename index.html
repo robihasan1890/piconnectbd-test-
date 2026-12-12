@@ -103,6 +103,8 @@
     ".foot a": "color:#f5a524",
     "button": "font:inherit;cursor:pointer;border:0;border-radius:10px;padding:10px 16px;background:#f5a524;color:#1a1200;font-weight:600",
     "button.ghost": "background:transparent;color:#f1eefb;border:1px solid #342f47",
+    "button.feat": "background:transparent;color:#f5a524;border:1px solid #6b4a0f;padding:8px 14px;font-size:14px;margin-right:8px",
+    ".badge": "display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:#f5a524;color:#1a1200;font-weight:700;margin:0 0 6px 6px",
     "button.del": "background:transparent;color:#f87171;border:1px solid #5a2b32;padding:8px 14px;font-size:14px",
     ".bar": "display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px",
     ".msg": "padding:10px 12px;border-radius:10px;margin:8px 0;font-size:14px",
@@ -116,6 +118,7 @@
     ".tabs button": "flex:1",
     "#filters": "display:grid;grid-template-columns:2fr 1fr;gap:8px;margin-bottom:12px",
     ".post": "background:#1f1c2b;border:1px solid #342f47;border-radius:14px;padding:14px;margin-bottom:10px",
+    ".post.featured": "border-color:#f5a524",
     ".post h3": "margin:0 0 4px;font-size:17px",
     ".tag": "display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:#2c2740;color:#f5a524;margin-bottom:6px",
     ".meta": "font-size:13px;color:#a49fba;margin-top:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px",
@@ -198,17 +201,52 @@
     });
   }
 
+  // ---------- TEST SETTINGS (change when going live) ----------
+  var TEST_SANDBOX = true;   // TEST ONLY: true = Pi Sandbox. Set to false for the real app.
+  var API_BASE = "https://piconnectbd-test.vercel.app";  // where /api/pay-* lives
+  var FEATURE_PRICE = 0.5;   // Pi
+
   // ---------- Pi SDK ----------
   var sdkReady = false;
   try {
     if (typeof Pi === "undefined") throw new Error("Pi SDK did not load");
-    Pi.init({ version: "2.0" });
+    Pi.init({ version: "2.0", sandbox: TEST_SANDBOX });
     sdkReady = true;
   } catch (e) {
     show("Open this app in Pi Browser. Login will not work in a regular browser.", "err");
   }
 
-  function onIncompletePaymentFound(payment) {}
+  var pendingPayment = null;
+  // Pi calls this during login if an earlier payment never finished. We finish it after login (we need the token).
+  function onIncompletePaymentFound(payment) { pendingPayment = payment; }
+
+  function api(name, payload) {
+    return fetch(API_BASE + "/api/" + name, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok || !j.ok) throw new Error(j.error || ("Server error " + r.status));
+        return j;
+      });
+    });
+  }
+
+  function resolvePendingPayment() {
+    var pay = pendingPayment;
+    pendingPayment = null;
+    if (!pay || !pay.identifier) return;
+    var txid = pay.transaction && pay.transaction.txid;
+    var job = txid
+      ? api("pay-complete", { paymentId: pay.identifier, txid: txid, accessToken: token })
+      : api("pay-cancel", { paymentId: pay.identifier, accessToken: token });
+    job.then(function () {
+      show(txid ? "An earlier payment was completed." : "An unfinished payment was cancelled. You can try again.", "ok");
+      setTimeout(function () { show(""); }, 3000);
+      loadPosts();
+    }).catch(function (e) { show("Could not finish an earlier payment. " + e.message, "err"); });
+  }
 
   async function login() {
     if (!sdkReady) { show("Pi SDK not found. Open this app in Pi Browser.", "err"); return; }
@@ -216,7 +254,7 @@
     btn.disabled = true;
     show("Logging in...");
     try {
-      var auth = await Pi.authenticate(["username"], onIncompletePaymentFound);
+      var auth = await Pi.authenticate(["username", "payments"], onIncompletePaymentFound);
       user = auth.user;
       token = auth.accessToken;
       $("uname").textContent = "@" + user.username;
@@ -224,6 +262,7 @@
       setShow($("appBox"), true);
       show("");
       loadPosts();
+      resolvePendingPayment();
     } catch (err) {
       console.error(err);
       show("Login failed: " + (err && err.message ? err.message : err), "err");
@@ -349,6 +388,41 @@
     });
   }
 
+  // ---------- Feature a post (0.5 Pi) ----------
+  function featurePost(p, btn) {
+    if (!sdkReady || !token) { show("Open this app in Pi Browser and log in first.", "err"); return; }
+    function reset() { btn.disabled = false; btn.textContent = "Feature this post (" + FEATURE_PRICE + " Pi)"; }
+    btn.disabled = true;
+    btn.textContent = "Opening payment...";
+    try {
+      Pi.createPayment({
+        amount: FEATURE_PRICE,
+        memo: "Feature post #" + p.id,
+        metadata: { postId: p.id }
+      }, {
+        onReadyForServerApproval: function (paymentId) {
+          api("pay-approve", { paymentId: paymentId, accessToken: token }).catch(function (e) {
+            show("Payment could not start. " + e.message, "err"); reset();
+          });
+        },
+        onReadyForServerCompletion: function (paymentId, txid) {
+          btn.textContent = "Finishing...";
+          api("pay-complete", { paymentId: paymentId, txid: txid, accessToken: token }).then(function () {
+            show("Done! Your post is now featured.", "ok");
+            setTimeout(function () { show(""); }, 3000);
+            loadPosts();
+          }).catch(function (e) {
+            show("Payment went through but finishing failed. Reopen the app to retry. " + e.message, "err"); reset();
+          });
+        },
+        onCancel: function () { show("Payment cancelled. You were not charged.", "err"); reset(); },
+        onError: function (error) { show("Payment error: " + (error && error.message ? error.message : error), "err"); reset(); }
+      });
+    } catch (e) {
+      show("Could not start payment. " + e.message, "err"); reset();
+    }
+  }
+
   function render() {
     var list = $("list");
     list.innerHTML = "";
@@ -371,6 +445,8 @@
       return true;
     });
 
+    rows.sort(function (a, b) { return (b.featured ? 1 : 0) - (a.featured ? 1 : 0); });
+
     if (!rows.length) {
       var n = document.createElement("div");
       n.className = "empty";
@@ -389,7 +465,13 @@
       var l = document.createElement("span"); l.textContent = p.area + " · @" + p.owner;
       var pr = document.createElement("span"); pr.className = "price"; pr.textContent = p.price + " Pi";
       m.appendChild(l); m.appendChild(pr);
-      c.appendChild(tag); c.appendChild(h); c.appendChild(d); c.appendChild(m);
+      c.appendChild(tag);
+      if (p.featured) {
+        c.className = "post featured";
+        var bd = document.createElement("span"); bd.className = "badge"; bd.textContent = "Featured";
+        c.appendChild(bd);
+      }
+      c.appendChild(h); c.appendChild(d); c.appendChild(m);
 
       if (p.contact && /^01[0-9]{9}$/.test(p.contact)) {
         var a = document.createElement("a");
@@ -399,6 +481,27 @@
         a.rel = "noopener noreferrer";
         a.textContent = "Contact on WhatsApp";
         c.appendChild(a);
+      }
+
+      if (user && p.owner === user.username && !p.featured) {
+        var feat = document.createElement("button");
+        feat.type = "button";
+        feat.className = "feat";
+        feat.textContent = "Feature this post (" + FEATURE_PRICE + " Pi)";
+        feat.style.marginTop = "10px";
+        var farmed = false;
+        feat.addEventListener("click", function () {
+          if (!farmed) {
+            farmed = true;
+            feat.textContent = "Sure? Pay " + FEATURE_PRICE + " Pi";
+            setTimeout(function () {
+              if (!feat.disabled) { farmed = false; feat.textContent = "Feature this post (" + FEATURE_PRICE + " Pi)"; }
+            }, 4000);
+            return;
+          }
+          featurePost(p, feat);
+        });
+        c.appendChild(feat);
       }
 
       if (user && p.owner === user.username) {
