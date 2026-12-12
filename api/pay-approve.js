@@ -14,7 +14,7 @@ module.exports = async (req, res) => {
 
     if (!(c.payment.status && c.payment.status.developer_approved)) {
       const a = await pi("/payments/" + encodeURIComponent(paymentId) + "/approve", "POST");
-      if (!a.ok) return fail(res, 502, "Pi did not approve the payment");
+      if (!a.ok) { console.error("pi approve failed:", a.status, JSON.stringify(a.data)); return fail(res, 502, "Pi did not approve the payment"); }
     }
     res.status(200).json({ ok: true });
   } catch (e) {
